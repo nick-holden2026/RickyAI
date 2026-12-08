@@ -36,6 +36,9 @@ details.card>summary{cursor:pointer;font-weight:700;min-height:32px}
 .m.u{align-self:flex-end;background:var(--acc);color:#fff}.m.n{align-self:flex-start;background:var(--acc2)}
 .opt{display:block;width:100%;text-align:left;margin:6px 0}
 .opt.good{background:var(--ok);color:#fff}.opt.bad{background:#d33;color:#fff}
+
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
 </style>
 </head>
 <body>
@@ -68,8 +71,8 @@ details.card>summary{cursor:pointer;font-weight:700;min-height:32px}
 <div class="row" style="margin-top:8px"><select id="nm_mode" aria-label="Mentor mode"></select><select id="nm_lang" aria-label="Mentor language"><option value="en-IN">English (India)</option><option value="hi-IN">हिन्दी</option><option value="hi-IN#h">Hinglish</option><option value="gu-IN">ગુજરાતી</option></select><label><input type="checkbox" id="nm_say" checked> Read aloud</label></div>
 <div class="chat" id="chat" aria-live="polite"></div>
 <div class="row"><input id="nm_in" style="flex:1;min-width:160px" placeholder="Ask NOVA anything…" aria-label="Message"><button id="nm_send">Send</button></div>
-<div class="row" style="margin-top:8px"><input id="nm_key" type="password" placeholder="Optional Gemini key for Live AI" style="flex:1;min-width:160px" aria-label="Gemini key"><button class="ghost" id="nm_ks">Save key</button></div>
-<small style="color:var(--mut)">Offline NOVA works with no key (answers in English). Live AI, with full Hindi/Hinglish/Gujarati, works when this page is hosted on your own site such as GitHub Pages. The key stays only in this browser, so use it on a private device.</small>
+<div class="row" style="margin-top:8px"><input id="nm_proxy" placeholder="Backend proxy URL (recommended for public sites)" style="flex:1;min-width:160px" aria-label="Backend proxy URL"><input id="nm_key" type="password" placeholder="Or a Gemini key (private device only)" style="flex:1;min-width:160px" aria-label="Gemini key"><button class="ghost" id="nm_ks">Save</button></div>
+<small style="color:var(--mut)"><b>Security:</b> a key saved here sits in plain text in this browser, so anyone with the device or any script on the page can read it. It is not a secret. For a public app, send requests to your own backend (a proxy) that holds the key and returns {"text": "..."}. Offline NOVA works with no setup (English answers).</small>
 </details>
 <details class="card"><summary>🧪 Practice Lab</summary><p id="lab_s" style="color:var(--mut);margin:6px 0"></p><div id="lab"></div><button class="ghost" id="lab_n">Next question</button></details>
 <details class="card"><summary>🔁 Revision Center</summary><div id="rev"></div></details>
@@ -83,6 +86,7 @@ details.card>summary{cursor:pointer;font-weight:700;min-height:32px}
 <div class="card" style="margin-top:12px">
 <b>Voice check</b>
 <p style="color:var(--mut);margin:4px 0" id="vinfo">Checking voices…</p>
+<div id="vpick"></div>
 <div class="row">
 <select id="vl" aria-label="Test language"><option value="en-IN">English</option><option value="hi-IN">हिन्दी</option><option value="gu-IN">ગુજરાતી</option></select>
 <button id="vt">🔊 Test voice</button>
@@ -137,18 +141,41 @@ const TN={play:"Little Explorer",explorer:"Young Explorer",builder:"Teen Builder
 // ---------- State (guarded storage) ----------
 const K="rickyai-v2";
 let S={name:"",lang:"en-IN",tier:"explorer",xp:0,done:[],muted:false,rate:.9,day:"",streak:0,theme:""};
+const DEF=JSON.parse(JSON.stringify(S));
 try{const r=localStorage.getItem(K);if(r)S={...S,...JSON.parse(r)}}catch(e){}
+function migrate(o){for(const k in DEF){const t=typeof DEF[k],a=Array.isArray(DEF[k]);if(o[k]===undefined||o[k]===null||typeof o[k]!==t||Array.isArray(o[k])!==a)o[k]=JSON.parse(JSON.stringify(DEF[k]))}o.v=2;return o}
+S=migrate(S);
 function save(){try{localStorage.setItem(K,JSON.stringify(S))}catch(e){}}
 const $=id=>document.getElementById(id);
 function toast(m){const t=$("toast");t.textContent=m;t.style.display="block";clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display="none",3500)}
 
 // ---------- Voice engine (the mute fixes live here) ----------
 const hasTTS="speechSynthesis" in window;let voices=[];
-function loadVoices(){if(!hasTTS)return;voices=speechSynthesis.getVoices();info()}
+const VPREF=/natural|neural|online|enhanced|premium|google|siri|wavenet/i,VBAD=/compact|espeak/i;
+const VLANGS=[["en-IN","Indian English voice"],["hi-IN","Hindi voice"],["gu-IN","Gujarati voice"]];
+function loadVoices(){if(!hasTTS)return;voices=speechSynthesis.getVoices();info();fillVoices()}
 if(hasTTS){loadVoices();speechSynthesis.addEventListener("voiceschanged",loadVoices);setTimeout(loadVoices,500);setTimeout(loadVoices,1500)}
-function pick(l){const n=l.replace("_","-").toLowerCase(),p=n.split("-")[0];return voices.find(v=>v.lang.replace("_","-").toLowerCase()===n)||voices.find(v=>v.lang.toLowerCase().startsWith(p))}
-function info(){const el=$("vinfo");if(!el)return;if(!hasTTS){el.textContent="This browser has no speech support. Text still works.";return}
-const f=l=>pick(l)?"✅":"❌";el.textContent=`English ${f("en-IN")}  Hindi ${f("hi-IN")}  Gujarati ${f("gu-IN")} — ❌ means no voice installed on this device (add one in your phone’s text-to-speech settings).`}
+function vnorm(l){return l.replace("_","-").toLowerCase()}
+function vcands(l){const n=vnorm(l),p=n.split("-")[0];let c=voices.filter(v=>vnorm(v.lang)===n);
+ if(!c.length&&p==="en"){c=voices.filter(v=>vnorm(v.lang)==="en-gb");if(!c.length)c=voices.filter(v=>vnorm(v.lang).startsWith("en"))}
+ else if(!c.length)c=voices.filter(v=>vnorm(v.lang).startsWith(p));
+ const sc=v=>(VPREF.test(v.name)&&!VBAD.test(v.name)?1:0);return c.slice().sort((a,b)=>sc(b)-sc(a))}
+function vhas(l){const n=vnorm(l);return voices.some(v=>vnorm(v.lang)===n)}
+let _vw=0;
+function pick(l){const sv=S.voices&&S.voices[l];if(sv){const f=voices.find(v=>v.name===sv);if(f)return f}
+ if(l==="en-IN"&&voices.length&&!vhas("en-IN")&&!_vw){_vw=1;toast("No Indian English voice found, using the closest English one. Install English (India) in your phone’s Settings → Text-to-speech for the Indian accent.")}
+ return vcands(l)[0]}
+function info(){const e=document.getElementById("vinfo");if(!e)return;if(!hasTTS){e.textContent="This browser has no speech support. Text still works.";return}
+ e.textContent="Voices on this device: "+VLANGS.map(([l,n])=>n.replace(" voice","")+" "+(vhas(l)?"✅":(l==="en-IN"?"⚠️ using closest English":"❌ not installed"))).join(" · ")+". Pick the most natural one below, or install more in Settings → Text-to-speech."}
+function fillVoices(){const b=document.getElementById("vpick");if(!b||!hasTTS)return;b.innerHTML="";
+ VLANGS.forEach(([l,lab])=>{const w=document.createElement("label");w.style.cssText="display:block;margin:6px 0;font-size:14px";w.textContent=lab;const s=document.createElement("select");s.style.cssText="width:100%;margin-top:2px";
+  const o0=document.createElement("option");o0.value="";o0.textContent="Auto (best natural voice available)";s.appendChild(o0);
+  vcands(l).forEach(v=>{const o=document.createElement("option");o.value=v.name;o.textContent=v.name+" ("+v.lang+")";s.appendChild(o)});
+  s.value=(S.voices&&S.voices[l])||"";if(s.value!==((S.voices&&S.voices[l])||""))s.value="";
+  s.onchange=()=>{S.voices=S.voices||{};if(s.value)S.voices[l]=s.value;else delete S.voices[l];save();vsample(l)};
+  w.appendChild(s);b.appendChild(w)})}
+const VSAMP={"en-IN":"Hello! This is your Indian English voice.","hi-IN":"नमस्ते! मैं आपकी हिन्दी आवाज़ हूँ।","gu-IN":"નમસ્તે! હું તમારો ગુજરાતી અવાજ છું."};
+function vsample(l){const t=VSAMP[l];speak(t,l)}
 function speak(text,l){
  if(S.muted){toast("Voice is OFF — tap 🔇 to turn it on");return}
  if(!hasTTS){toast("Speech isn’t supported in this browser");return}
@@ -192,8 +219,8 @@ $("muteBtn").onclick=()=>{S.muted=!S.muted;if(S.muted&&hasTTS)speechSynthesis.ca
 $("themeBtn").onclick=()=>{const dark=(document.documentElement.dataset.theme||(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"))==="dark";S.theme=dark?"light":"dark";theme();save()};
 $("vt").onclick=()=>{const l=$("vl").value;speak(GREET[l]("Ricky"),l)};
 $("rate").oninput=e=>{S.rate=+e.target.value;save()};
-$("mk").onclick=()=>{const{key,...o}=S;$("bk").value=JSON.stringify(o)};
-$("rs").onclick=()=>{try{const o=JSON.parse($("bk").value);if(!o||typeof o!=="object"||!Array.isArray(o.done))throw 0;S={...S,...o};save();start();toast("Restored")}catch(e){toast("That backup text isn’t valid")}};
+$("mk").onclick=()=>{$("bk").value=exportJSON()};
+$("rs").onclick=()=>importJSON($("bk").value);
 let armed=false;
 $("rst").onclick=()=>{if(!armed){armed=true;$("rst").textContent="Tap again to erase everything";setTimeout(()=>{armed=false;$("rst").textContent="Reset all"},4000);return}
  try{localStorage.removeItem(K)}catch(e){}location.reload()};
@@ -272,18 +299,19 @@ function offline(t,mode){
  return R[mode]}
 async function live(t,mode,lang){
  const sys=`You are NOVA, a friendly, safe AI mentor in a learning academy for a ${TN[S.tier]} learner. Mode: ${mode}. Reply in ${lang}. Keep answers under 120 words, age-appropriate, and never ask for personal data.`;
+ if(S.proxy){const r0=await fetch(S.proxy,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({system:sys,prompt:t})});if(!r0.ok)throw new Error(r0.status);return (await r0.json()).text}
  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(S.key)}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({systemInstruction:{parts:[{text:sys}]},contents:[{role:"user",parts:[{text:t}]}]})});
  if(!r.ok)throw new Error(r.status);const j=await r.json();return j.candidates[0].content.parts[0].text}
 async function send(){const t=$("nm_in").value.trim();if(!t)return;$("nm_in").value="";add("u",t);
- const mode=$("nm_mode").value,sl=$("nm_lang").value.split("#")[0],ln=$("nm_lang").selectedOptions[0].textContent;let a;
- if(S.key){try{a=await live(t,mode,ln)}catch(e){toast("Live AI isn’t available here, using offline NOVA")}}
+ const mode=$("nm_mode").value,sl=$("nm_lang").value.includes("#")?"en-IN":$("nm_lang").value,ln=$("nm_lang").selectedOptions[0].textContent;let a;
+ if(S.key||S.proxy){try{a=await live(t,mode,ln)}catch(e){toast("Live AI isn’t available here, using offline NOVA")}}
  if(!a)a=offline(t,mode);add("n",a);save();$("xp").textContent=S.xp+" XP";if($("nm_say").checked)speak(a.replace(/\n/g," "),sl)}
 function extra(){S.wrong=S.wrong||[];S.chat=S.chat||[];
  if(!$("nm_mode").options.length){MODES.forEach(m=>{const o=document.createElement("option");o.textContent=m;$("nm_mode").appendChild(o)});Object.keys(GO).forEach(g=>{const o=document.createElement("option");o.textContent=g;$("goal").appendChild(o)});$("nm_lang").value=(S.lang==="hi-IN"||S.lang==="gu-IN")?S.lang:"en-IN"}
  $("chat").innerHTML="";if(!S.chat.length)S.chat.push(["n",`Hi ${S.name||"friend"}! I’m NOVA. Pick a mode, then ask me about any mission topic.`]);S.chat.forEach(([r,t])=>bubble(r,t));
  labHead();revList();pathList();badges();if(!cur)nextQ()}
 $("nm_send").onclick=send;$("nm_in").onkeydown=e=>{if(e.key==="Enter")send()};
-$("nm_ks").onclick=()=>{S.key=$("nm_key").value.trim();$("nm_key").value="";save();toast(S.key?"Key saved on this device":"Key removed")};
+$("nm_ks").onclick=()=>{const k=$("nm_key").value.trim(),u=$("nm_proxy").value.trim();if(!k&&!u){S.key="";S.proxy="";save();toast("Live AI settings cleared");return}if(k)S.key=k;if(u)S.proxy=u;$("nm_key").value="";save();toast(S.proxy?"Using your backend proxy":"Key saved in this browser only. This is not secure.")};
 let _g="";const CAT=`#Agentic AI & AI-Assisted Coding
 Agentic AI|DeepLearning.AI
 Evaluating AI Agents|DeepLearning.AI / Arize AI
@@ -372,6 +400,13 @@ function port(){const b=$("port");b.innerHTML="";S.port=S.port||{};const dn=NODE
  const cn=Object.values(S.cat||{}).filter(Boolean).length,ok=S.done.length>=Math.ceil(NODES.length*.8)&&cn>=20;$("grad").textContent=ok?`🎓 Graduation Certificate: ${S.name||"Learner"} completed ${S.done.length} missions and ${cn} courses with ${S.xp} XP.`:`Graduate by finishing 80% of missions (${S.done.length}/${NODES.length}) and ticking 20 courses (${cn}/20).`}
 $("lab_n").onclick=nextQ;$("goal").onchange=pathList;
 theme();if(S.name){start()}
+
+function exportJSON(){const {key,proxy,...o}=S;o.v=2;return JSON.stringify(o)}
+function importJSON(txt){try{const o=JSON.parse(txt);if(!o||typeof o!=="object"||Array.isArray(o))throw 0;if(o.v&&o.v>2)toast("This backup is from a newer version; some data may be ignored");delete o.key;delete o.proxy;S=migrate({...S,...o});save();toast("Imported. Reloading…");setTimeout(()=>location.reload(),700)}catch(e){toast("That backup isn’t valid")}}
+function dlJSON(name){try{const b=new Blob([exportJSON()],{type:"application/json"}),a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=name+"-progress.json";document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}catch(e){toast("Download isn’t available here. Use Export and copy the text.")}}
+function fileImport(f){const fr=new FileReader();fr.onload=()=>importJSON(String(fr.result));if(f.files[0])fr.readAsText(f.files[0])}
+
+{const r=$("bk").parentElement.querySelector(".row"),b1=document.createElement("button");b1.className="ghost";b1.textContent="Download file";b1.onclick=()=>dlJSON("rickyai");r.appendChild(b1);const f=document.createElement("input");f.type="file";f.accept=".json,application/json";f.setAttribute("aria-label","Choose backup file");f.onchange=()=>fileImport(f);r.parentElement.appendChild(f)}
 </script>
 </body>
 </html>
